@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>几何幸存者：五级觉醒</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050505; font-family: 'Microsoft YaHei', sans-serif; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 15px; left: 15px; color: white; pointer-events: none; }
+        .bar-container { width: 220px; height: 10px; background: #333; border-radius: 5px; margin-top: 5px; overflow: hidden; }
+        #hp-bar { height: 100%; background: #ff4d4d; width: 100%; transition: width 0.3s; }
+        #exp-bar { height: 100%; background: #4da6ff; width: 0%; transition: width 0.3s; }
+        
+        .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.95); display: flex; flex-direction: column; justify-content: center; align-items: center; color: white; z-index: 100; }
+        .hidden { display: none !important; }
+        
+        .card-container { display: flex; gap: 15px; margin-top: 20px; }
+        .card { background: #1a1a2e; border: 2px solid #444; padding: 20px; width: 180px; text-align: center; cursor: pointer; border-radius: 15px; transition: 0.2s; }
+        .card:hover { border-color: gold; transform: translateY(-10px); background: #252545; }
+        
+        #skill-menu { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #1a1a2e; border: 2px solid gold; padding: 25px; border-radius: 20px; display: none; flex-direction: column; gap: 12px; z-index: 110; min-width: 350px; }
+        .skill-btn { background: #252545; border: 1px solid #4da6ff; color: white; padding: 15px; border-radius: 10px; cursor: pointer; }
+        .skill-btn:hover { background: #353565; border-color: gold; }
+        
+        #wave-info { position: absolute; top: 15px; right: 20px; color: gold; font-size: 24px; font-weight: bold; text-align: right; }
+    </style>
+</head>
+<body>
+    <div id="start-menu" class="overlay">
+        <h1>几何幸存者</h1>
+        <p style="color: gold;">5级即可觉醒转职 | 10波极限生存</p>
+        <div id="class-cards" class="card-container"></div>
+    </div>
+
+    <div id="ui" class="hidden">
+        <div style="font-size: 18px;">Lv. <span id="lv-txt">1</span> | <span id="job-txt" style="color:cyan">基础职业</span></div>
+        <div class="bar-container"><div id="hp-bar"></div></div>
+        <div class="bar-container" style="height:5px;"><div id="exp-bar"></div></div>
+    </div>
+
+    <div id="wave-info" class="hidden">WAVE <span id="wave-num">1</span>/10</div>
+
+    <div id="skill-menu">
+        <h2 id="menu-title" style="text-align:center; color:gold; margin:0 0 10px 0;">突破</h2>
+        <div id="skill-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+let gameState = "menu", player, enemies = [], bullets = [], exps = [], minions = [];
+let frame = 0, wave = 1, waveTicks = 0;
+
+// 职业与转职数据
+const jobs = {
+    guardian: { name: '守卫者', next: [{id:'paladin', n:'圣骑士'}, {id:'thor', n:'反物质装甲'}] },
+    mechanic: { name: '机械师', next: [{id:'carrier', n:'无人机母舰'}, {id:'bomber', n:'自爆工厂'}] },
+    kenshi: { name: '剑士', next: [{id:'blademaster', n:'剑圣'}, {id:'seeker', n:'御剑师'}] },
+    yumi: { name: '射手', next: [{id:'sniper', n:'狙击手'}, {id:'ranger', n:'幻影射手'}] },
+    mage: { name: '超能者', next: [{id:'archmage', n:'大法师'}, {id:'void', n:'虚空行者'}] }
+};
+
+const skillPool = [
+    { id: 'dmg', name: '威力强化', desc: '全攻击伤害 +25%' },
+    { id: 'speed', name: '极速驱动', desc: '移动速度 +15%' },
+    { id: 'regen', name: '自动修复', desc: '每秒回复少量生命值' },
+    { id: 'magnet', name: '磁能强化', desc: '拾取范围大幅提升' }
+];
+
+function initStartMenu() {
+    const container = document.getElementById('class-cards');
+    Object.keys(jobs).sort(() => 0.5-Math.random()).slice(0, 3).forEach(key => {
+        const div = document.createElement('div');
+        div.className = 'card';
+        div.innerHTML = `<h3>${jobs[key].name}</h3><p>5级可转职为：<br>${jobs[key].next[0].n} 或 ${jobs[key].next[1].n}</p>`;
+        div.onclick = () => startGame(key);
+        container.appendChild(div);
+    });
+}
+
+function startGame(jobKey) {
+    gameState = "playing";
+    document.getElementById('start-menu').classList.add('hidden');
+    document.getElementById('ui').classList.remove('hidden');
+    document.getElementById('wave-info').classList.remove('hidden');
+    
+    player = {
+        x: canvas.width/2, y: canvas.height/2, size: 20,
+        hp: 100, maxHp: 100, lv: 1, exp: 0, nextExp: 6,
+        speed: 4, magnet: 100,
+        baseJob: jobKey, currentJob: jobs[jobKey].name,
+        skills: {}, stats: { dmg: 1, thorns: 0, regen: 0 },
+        isAwakened: false
+    };
+    document.getElementById('job-txt').innerText = player.currentJob;
+    applyBaseJobAbility(jobKey);
+}
+
+function applyBaseJobAbility(key) {
+    if(key === 'guardian') player.stats.thorns = 0.5;
+    if(key === 'mechanic') minions.push({ type: 'basic', angle: 0, timer: 0 });
+    if(key === 'kenshi') player.skills.orbit = true;
+    if(key === 'yumi') player.skills.arrow = true;
+    if(key === 'mage') player.stats.rate = 20;
+}
+
+function showMenu() {
+    gameState = "pausing";
+    const menu = document.getElementById('skill-menu');
+    const list = document.getElementById('skill-list');
+    const title = document.getElementById('menu-title');
+    list.innerHTML = '';
+    menu.style.display = 'flex';
+
+    if (player.lv === 5 && !player.isAwakened) {
+        title.innerText = "★ 觉醒转职 ★";
+        jobs[player.baseJob].next.forEach(branch => {
+            const btn = document.createElement('div');
+            btn.className = 'skill-btn';
+            btn.innerHTML = `<strong>${branch.n}</strong><br><small>获得强大的觉醒被动</small>`;
+            btn.onclick = () => { awaken(branch); closeMenu(); };
+            list.appendChild(btn);
+        });
+    } else {
+        title.innerText = "能力提升";
+        skillPool.sort(() => 0.5-Math.random()).slice(0, 3).forEach(s => {
+            const btn = document.createElement('div');
+            btn.className = 'skill-btn';
+            btn.innerHTML = `<strong>${s.name}</strong><br><small>${s.desc}</small>`;
+            btn.onclick = () => { applyPassive(s.id); closeMenu(); };
+            list.appendChild(btn);
+        });
+    }
+}
+
+function awaken(branch) {
+    player.isAwakened = true;
+    player.currentJob = branch.n;
+    document.getElementById('job-txt').innerText = player.currentJob;
+    document.getElementById('job-txt').style.color = "gold";
+    
+    if(branch.id === 'paladin') { player.stats.thorns = 2; player.stats.regen = 0.02; }
+    if(branch.id === 'thor') { player.stats.thorns = 5; player.stats.boom = true; }
+    if(branch.id === 'carrier') { minions.push({type:'basic', angle:Math.PI, timer:0}); minions.push({type:'basic', angle:Math.PI/2, timer:0}); }
+    if(branch.id === 'blademaster') { player.skills.orbitSize = 150; player.stats.dmg = 2; }
+    if(branch.id === 'sniper') { player.skills.pierce = 10; player.stats.dmg = 5; }
+}
+
+function applyPassive(id) {
+    if(id === 'dmg') player.stats.dmg *= 1.3;
+    if(id === 'speed') player.speed *= 1.15;
+    if(id === 'regen') player.stats.regen += 0.01;
+    if(id === 'magnet') player.magnet *= 2;
+}
+
+function closeMenu() {
+    document.getElementById('skill-menu').style.display = 'none';
+    gameState = "playing";
+}
+
+const keys = {};
+window.onkeydown = e => keys[e.key.toLowerCase()] = true;
+window.onkeyup = e => keys[e.key.toLowerCase()] = false;
+
+function update() {
+    if(gameState !== "playing") return requestAnimationFrame(update);
+    frame++; waveTicks++;
+
+    // 每一波30秒，共10波
+    if(waveTicks >= 1800) { if(wave < 10) { wave++; waveTicks = 0; player.hp = Math.min(player.maxHp, player.hp + 30); } }
+
+    // 移动
+    let mx=0, my=0;
+    if(keys['w']) my--; if(keys['s']) my++; if(keys['a']) mx--; if(keys['d']) mx++;
+    if(mx||my){ let a=Math.atan2(my,mx); player.x+=Math.cos(a)*player.speed; player.y+=Math.sin(a)*player.speed; }
+
+    // 战斗逻辑
+    if(player.skills.arrow || player.baseJob === 'yumi') {
+        if(frame % (player.stats.rate || 40) === 0 && enemies.length > 0) {
+            let t = enemies[0];
+            let a = Math.atan2(t.y-player.y, t.x-player.x);
+            bullets.push({x:player.x, y:player.y, vx:Math.cos(a)*10, vy:Math.sin(a)*10, p: player.skills.pierce||1});
+        }
+    }
+
+    minions.forEach(m => {
+        m.angle = (m.angle || 0) + 0.05;
+        let mx = player.x + Math.cos(m.angle)*70;
+        let my = player.y + Math.sin(m.angle)*70;
+        m.timer++;
+        if(m.timer >= 30 && enemies.length > 0) {
+            let t = enemies[0];
+            let a = Math.atan2(t.y-my, t.x-mx);
+            bullets.push({x:mx, y:my, vx:Math.cos(a)*12, vy:Math.sin(a)*12, p:1});
+            m.timer = 0;
+        }
+    });
+
+    if(frame % Math.max(5, 40-wave*3) === 0) {
+        let s = Math.floor(Math.random()*4);
+        let x = (s===1)?canvas.width+30:(s===3)?-30:Math.random()*canvas.width;
+        let y = (s===0)?-30:(s===2)?canvas.height+30:Math.random()*canvas.height;
+        enemies.push({x, y, hp: 2+wave*4, maxHp: 2+wave*4, speed: 1+wave*0.1});
+    }
+
+    enemies.forEach((e, i) => {
+        let a = Math.atan2(player.y-e.y, player.x-e.x);
+        e.x += Math.cos(a)*e.speed; e.y += Math.sin(a)*e.speed;
+
+        if(player.skills.orbit) {
+            let ox = player.x + Math.cos(frame*0.1)*(player.skills.orbitSize||70);
+            let oy = player.y + Math.sin(frame*0.1)*(player.skills.orbitSize||70);
+            if(Math.hypot(e.x-ox, e.y-oy)<30) e.hp -= 1 * player.stats.dmg;
+        }
+
+        if(Math.hypot(e.x-player.x, e.y-player.y)<25) {
+            if(player.stats.thorns > 0) {
+                e.hp -= (e.maxHp * player.stats.thorns);
+                if(player.stats.boom) { /* 爆炸视觉略 */ }
+            }
+            player.hp -= (0.1 + wave*0.05);
+            if(player.hp <= 0) location.reload();
+        }
+
+        bullets.forEach((b, bi) => {
+            if(Math.hypot(e.x-b.x, e.y-b.y)<25) {
+                e.hp -= 3 * player.stats.dmg; b.p--; if(b.p<=0) bullets.splice(bi,1);
+            }
+        });
+
+        if(e.hp<=0){ exps.push({x:e.x, y:e.y}); enemies.splice(i,1); }
+    });
+
+    bullets.forEach((b,i)=>{ b.x+=b.vx; b.y+=b.vy; if(b.x<0||b.x>canvas.width||b.y<0||b.y>canvas.height) bullets.splice(i,1); });
+
+    exps.forEach((ex,i)=>{
+        let d = Math.hypot(ex.x-player.x, ex.y-player.y);
+        if(d<player.magnet){ let a=Math.atan2(player.y-ex.y, player.x-ex.x); ex.x+=Math.cos(a)*10; ex.y+=Math.sin(a)*10; }
+        if(d<20){ player.exp++; exps.splice(i,1); if(player.exp >= player.nextExp){ player.lv++; player.exp=0; player.nextExp*=1.4; showMenu(); } }
+    });
+
+    if(player.stats.regen > 0) player.hp = Math.min(player.maxHp, player.hp + player.stats.regen);
+
+    draw();
+    requestAnimationFrame(update);
+}
+
+function draw() {
+    ctx.fillStyle = "#050505"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = "gold"; exps.forEach(ex => ctx.fillRect(ex.x, ex.y, 5, 5));
+    bullets.forEach(b => { ctx.fillStyle = "cyan"; ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI*2); ctx.fill(); });
+    ctx.fillStyle = "#4dff88"; enemies.forEach(e => { ctx.beginPath(); ctx.arc(e.x, e.y, 12, 0, Math.PI*2); ctx.fill(); });
+    
+    if(player.skills.orbit) {
+        ctx.strokeStyle = "gold"; ctx.lineWidth = 3;
+        let ox = player.x + Math.cos(frame*0.1)*(player.skills.orbitSize||70);
+        let oy = player.y + Math.sin(frame*0.1)*(player.skills.orbitSize||70);
+        ctx.beginPath(); ctx.moveTo(player.x, player.y); ctx.lineTo(ox, oy); ctx.stroke();
+    }
+
+    ctx.shadowBlur = 15; ctx.shadowColor = "#4da6ff";
+    ctx.fillStyle = "#4da6ff"; ctx.beginPath(); ctx.arc(player.x, player.y, player.size, 0, Math.PI*2); ctx.fill();
+    ctx.shadowBlur = 0;
+
+    document.getElementById('lv-txt').innerText = player.lv;
+    document.getElementById('hp-bar').style.width = (player.hp/player.maxHp*100) + "%";
+    document.getElementById('exp-bar').style.width = (player.exp/player.nextExp*100) + "%";
+    document.getElementById('wave-num').innerText = wave;
+}
+
+initStartMenu();
+update();
+</script>
+</body>
+</html>
